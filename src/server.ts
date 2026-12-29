@@ -4,9 +4,14 @@ import express from 'express';
 import cors from 'cors';
 import { WebSocketServer } from 'ws';
 import { BinanceProvider } from './providers/binance.js';
+import { CoinbaseProvider } from './providers/coinbase.js';
+import { FallbackMarketProvider } from './providers/provider.js';
 import { Hub } from './hub.js';
 
-const provider = new BinanceProvider(); // later: pick by process.env.PROVIDER
+const provider = new FallbackMarketProvider([
+  new BinanceProvider(),
+  new CoinbaseProvider(),
+]); // later: pick by process.env.PROVIDER
 const hub = new Hub(provider);
 
 const app = express();

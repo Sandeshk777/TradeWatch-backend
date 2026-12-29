@@ -1,46 +1,3 @@
-// import WebSocket from 'ws';
-// import type { Candle } from '../types.js';
-// import type { MarketProvider } from './provider.js';
-
-// export class BinanceProvider implements MarketProvider {
-//   async getHistory(symbol: string, interval: string, limit: number): Promise<Candle[]> {
-//     const res = await fetch(
-//       // `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`,
-//       `https://data.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`,
-//     );
-//     if (!res.ok) throw new Error(`Binance error ${res.status}`);
-//     const rows = (await res.json()) as any[][];
-//     return rows.map((r) => ({
-//       timestamp: r[0],
-//       open: +r[1],
-//       high: +r[2],
-//       low: +r[3],
-//       close: +r[4],
-//       volume: +r[5],
-//     }));
-//   }
-
-//   subscribe(symbol: string, interval: string, onCandle: (c: Candle) => void) {
-//     const ws = new WebSocket(
-//       `wss://stream.binance.com:9443/ws/${symbol.toLowerCase()}@kline_${interval}`,
-//     );
-//     ws.on('message', (raw) => {
-//       const k = JSON.parse(raw.toString()).k;
-//       onCandle({
-//         timestamp: k.t,
-//         open: +k.o,
-//         high: +k.h,
-//         low: +k.l,
-//         close: +k.c,
-//         volume: +k.v,
-//       });
-//     });
-//     ws.on('error', (e) => console.error('provider ws error', e.message));
-//     return () => ws.close();
-//   }
-// }
-
-
 import WebSocket from 'ws';
 import type { Candle } from '../types.js';
 import type { MarketProvider } from './provider.js';
@@ -57,6 +14,8 @@ const WS_HOSTS = [
 ];
 
 export class BinanceProvider implements MarketProvider {
+  readonly name = 'BinanceProvider';
+
   async getHistory(symbol: string, interval: string, limit: number): Promise<Candle[]> {
     const qs = `symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${encodeURIComponent(limit)}`;
     let lastStatus = 502;
@@ -81,10 +40,17 @@ export class BinanceProvider implements MarketProvider {
 
       lastStatus = res.status;
       lastBody = await res.text();
+      console.error('Binance klines host failed', {
+        host,
+        symbol,
+        interval,
+        status: lastStatus,
+        body: lastBody,
+      });
+
       if (res.status !== 451 && res.status !== 403) break;
     }
 
-    console.error('Binance klines failed', { symbol, interval, lastStatus, lastBody });
     throw new Error(`Binance error ${lastStatus}`);
   }
 
@@ -93,28 +59,34 @@ export class BinanceProvider implements MarketProvider {
     let closed = false;
     let hostIndex = 0;
     let activeWs: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
     const connect = () => {
       if (closed) return;
-      const ws = new WebSocket(`${WS_HOSTS[hostIndex]}/ws/${stream}`);
+      const host = WS_HOSTS[hostIndex];
+      const ws = new WebSocket(`${host}/ws/${stream}`);
       activeWs = ws;
 
       ws.on('message', (raw) => {
-        const payload = JSON.parse(raw.toString());
-        const k = payload?.k;
-        if (!k) return;
-        onCandle({
-          timestamp: k.t,
-          open: +k.o,
-          high: +k.h,
-          low: +k.l,
-          close: +k.c,
-          volume: +k.v,
-        });
+        try {
+          const payload = JSON.parse(raw.toString());
+          const k = payload?.k;
+          if (!k) return;
+          onCandle({
+            timestamp: k.t,
+            open: +k.o,
+            high: +k.h,
+            low: +k.l,
+            close: +k.c,
+            volume: +k.v,
+          });
+        } catch (err) {
+          console.error('provider ws parse error', host, err);
+        }
       });
 
       ws.on('error', (e) => {
-        console.error('provider ws error', WS_HOSTS[hostIndex], e.message);
+        console.error('provider ws error', host, e.message);
       });
 
       ws.on('close', (code) => {
@@ -122,13 +94,14 @@ export class BinanceProvider implements MarketProvider {
         if (code === 1008 || hostIndex === 0) {
           hostIndex = (hostIndex + 1) % WS_HOSTS.length;
         }
-        setTimeout(connect, 2000);
+        reconnectTimer = setTimeout(connect, 2000);
       });
     };
 
     connect();
     return () => {
       closed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       activeWs?.close();
     };
   }
